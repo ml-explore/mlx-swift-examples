@@ -28,6 +28,13 @@ private let defaultModel = MLXLLM.LLMRegistry.mistral7B4bit.name
 /// Common arguments for loading a LoRA model with adapter weights
 struct LoRAModelArguments: ParsableArguments, Sendable {
 
+    enum AdapterUse: Sendable {
+        case train
+        case resume
+        case evaluate
+        case fuse
+    }
+
     @OptionGroup var args: ModelArguments
 
     @Option(name: .long, help: "Save/load path for the trained adapter weights")
@@ -36,28 +43,64 @@ struct LoRAModelArguments: ParsableArguments, Sendable {
     @Option(name: .long, help: "Number of layers to fine-tune")
     public var loraLayers = 16
 
-    /// Load the model and apply the LoRA adapters.
-    ///
-    /// This does not load the adapter weights as they may not exist yet.
+    private var adapterIsDirectory: Bool {
+        var isDirectory: ObjCBool = false
+        FileManager.default.fileExists(atPath: adapter.path, isDirectory: &isDirectory)
+        return isDirectory.boolValue
+    }
+
+    var adapterWeightsURL: URL {
+        adapterIsDirectory ? adapter.appending(component: "adapters.safetensors") : adapter
+    }
+
+    private func loadAdapter(configuration: LoRAConfiguration) throws -> LoRAContainer {
+        let modelAdapter: LoRAContainer
+        if adapterIsDirectory {
+            modelAdapter = try LoRAContainer.from(directory: adapter)
+        } else {
+            let weights = try MLX.loadArrays(url: adapter)
+            modelAdapter = LoRAContainer(
+                configuration: configuration, parameters: ModuleParameters.unflattened(weights))
+        }
+        guard !modelAdapter.parameters.flattened().isEmpty else {
+            throw ValidationError("No adapter weights found in \(adapter.path).")
+        }
+        return modelAdapter
+    }
+
+    /// Load the model with fresh, saved, or fused LoRA weights as requested.
     func load(
+        _ use: AdapterUse,
         defaultModel: String = defaultModel,
         modelFactory: any ModelFactory = LLMModelFactory.shared
-    ) async throws -> (ModelContainer, ModelAdapter) {
+    ) async throws -> ModelContainer {
+        if case .train = use {
+            if adapterIsDirectory {
+                throw ValidationError("Training a new adapter requires a weights file path.")
+            }
+        } else if !FileManager.default.fileExists(atPath: adapter.path) {
+            throw ValidationError("Adapter not found at \(adapter.path).")
+        }
         let modelContainer = try await args.load(
             defaultModel: defaultModel, modelFactory: modelFactory)
-
-        // Load LoRA adapter from directory or create a new one
-        let modelAdapter: ModelAdapter
-        do {
-            modelAdapter = try LoRAContainer.from(directory: adapter)
-        } catch {
-            modelAdapter = try await modelContainer.perform { context in
-                return try LoRAContainer.from(
-                    model: context.model, configuration: LoRAConfiguration(numLayers: loraLayers))
+        let configuration = LoRAConfiguration(numLayers: loraLayers)
+        try await modelContainer.perform { context in
+            switch use {
+            case .train:
+                _ = try LoRAContainer.from(model: context.model, configuration: configuration)
+            case .resume, .evaluate:
+                let modelAdapter = try loadAdapter(configuration: configuration)
+                context.model.freeze()
+                try context.model.load(adapter: modelAdapter)
+                if case .evaluate = use {
+                    context.model.train(false)
+                }
+            case .fuse:
+                let modelAdapter = try loadAdapter(configuration: configuration)
+                try context.model.fuse(with: modelAdapter)
             }
         }
-
-        return (modelContainer, modelAdapter)
+        return modelContainer
     }
 
     func describe(model: Module) {
@@ -111,7 +154,7 @@ struct LoRATrainCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Number of iterations between checkpointing the adapter weights")
     public var saveEvery = 100
 
-    var parameters: LoRATrain.Parameters {
+    func parameters(adapterURL: URL) -> LoRATrain.Parameters {
         var p = LoRATrain.Parameters()
         p.batchSize = self.batchSize
         p.iterations = self.iterations
@@ -119,13 +162,14 @@ struct LoRATrainCommand: AsyncParsableCommand {
         p.stepsPerEval = self.stepsPerEval
         p.validationBatches = self.validationBatches
         p.saveEvery = self.saveEvery
-        p.adapterURL = args.adapter
+        p.adapterURL = adapterURL
         return p
     }
 
     @MainActor
     mutating func run() async throws {
-        let (modelContainer, modelAdapter) = try await args.load()
+        let modelContainer = try await args.load(resume ? .resume : .train)
+        let weightsURL = args.adapterWeightsURL
         await modelContainer.perform { [args] context in
             args.describe(model: context.model)
         }
@@ -134,9 +178,6 @@ struct LoRATrainCommand: AsyncParsableCommand {
 
         if resume {
             print("Loading pretrained adapters from \(args.adapter.path())")
-            try await modelContainer.perform { context in
-                try context.model.load(adapter: modelAdapter)
-            }
         }
 
         // load the train/validation data
@@ -151,7 +192,8 @@ struct LoRATrainCommand: AsyncParsableCommand {
         }
 
         // train
-        try await modelContainer.perform { [args, parameters, learningRate] context in
+        let parameters = parameters(adapterURL: weightsURL)
+        try await modelContainer.perform { [parameters, learningRate] context in
             let optimizer = Adam(learningRate: learningRate)
             try LoRATrain.train(
                 model: context.model, train: train, validate: valid, optimizer: optimizer,
@@ -161,7 +203,7 @@ struct LoRATrainCommand: AsyncParsableCommand {
                 print(progress)
                 return .more
             }
-            try LoRATrain.saveLoRAWeights(model: context.model, url: args.adapter)
+            try LoRATrain.saveLoRAWeights(model: context.model, url: weightsURL)
         }
     }
 }
@@ -202,12 +244,7 @@ struct LoRAFuseCommand: AsyncParsableCommand {
             outputURL = cache.repoDirectory(repo: repo, kind: .model)
         }
 
-        let (modelContainer, modelAdapter) = try await args.load()
-
-        // fuse LoRA layers back into Linear/QuantizedLinear
-        try await modelContainer.perform { context in
-            try context.model.fuse(with: modelAdapter)
-        }
+        let modelContainer = try await args.load(.fuse)
 
         let resolved = try await resolve(
             configuration: modelContainer.configuration,
@@ -259,7 +296,7 @@ struct LoRATestCommand: AsyncParsableCommand {
 
     @MainActor
     mutating func run() async throws {
-        let (modelContainer, _) = try await args.load()
+        let modelContainer = try await args.load(.evaluate)
         await modelContainer.perform { [args] context in
             args.describe(model: context.model)
         }
@@ -293,7 +330,7 @@ struct LoRAEvalCommand: AsyncParsableCommand {
 
     @MainActor
     mutating func run() async throws {
-        let (modelContainer, _) = try await args.load()
+        let modelContainer = try await args.load(.evaluate)
         await modelContainer.perform { [args] context in
             args.describe(model: context.model)
         }
