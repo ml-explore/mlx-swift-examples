@@ -115,6 +115,11 @@ We need to specify a number of parameters:
 - `--data` -- directory with the test, train and valid files. These can be either `jsonl` or `txt` files
 - `--adapter` -- path to a safetensors file to write the fine tuned parameters into
 
+Use `train --resume` to continue from existing adapter weights. When loading a
+weights file produced by `train`, pass the same `--lora-layers` value used to
+train it. For an adapter directory, the tool reads the layer configuration
+from `adapter_config.json`.
+
 Additionally the performance of the fine tuning can be controlled with:
 
 - `--batch-size` -- size of the minibatches to run in the training loop, e.g. how many prompts to process per iteration
@@ -238,6 +243,7 @@ have the adapter weights merged in:
 ./mlx-run llm-tool lora fuse \
     --model mlx-community/Mistral-7B-Instruct-v0.3-4bit \
     --adapter /tmp/lora-layers-4.safetensors \
+    --lora-layers 4 \
     --output mlx-community/mistral-lora
 ```
 
