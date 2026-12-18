@@ -25,7 +25,7 @@ The example app uses an 8 billion parameter quantized Qwen3 model by default, se
     var modelConfiguration = LLMRegistry.qwen3_8b_4bit
 ```
 
-There are some pre-configured models in [MLXLLM/LLMModelFactory.swift](../../Libraries/MLXLLM/LLMModelFactory.swift#L78)
+There are some pre-configured models in [MLXLLM/LLMModelFactory.swift](https://github.com/ml-explore/mlx-swift-lm/blob/main/Libraries/MLXLLM/LLMModelFactory.swift)
 and you can load any weights from Hugging Face where there
 is a model architecture defined and you have enough
 memory.
