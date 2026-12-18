@@ -2,7 +2,7 @@
 
 See additional documentation for supporting libraries:
 
-- [Embedders](../../Libraries/Embedders/README.md)
+- [Embedders](https://github.com/ml-explore/mlx-swift-lm/blob/main/Libraries/MLXEmbedders/README.md)
 
 ### Building
 
