@@ -346,9 +346,7 @@ struct EvaluateCommand: AsyncParsableCommand {
         // Get the resolved configuration (this has the default prompt)
         let modelConfiguration = await modelContainer.configuration
 
-        let prompt =
-            (try? self.prompt.resolvePrompt(configuration: modelConfiguration))
-            ?? modelConfiguration.defaultPrompt
+        let prompt = try self.prompt.resolvePrompt(configuration: modelConfiguration)
 
         if !generate.quiet {
             print("Loaded \(modelConfiguration.name)")

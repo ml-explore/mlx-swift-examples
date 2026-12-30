@@ -300,8 +300,8 @@ struct LoRAEvalCommand: AsyncParsableCommand {
 
         memory.start()
 
-        let defaultPrompt = await modelContainer.configuration.defaultPrompt
-        let prompt = prompt.prompt ?? defaultPrompt
+        let modelConfiguration = await modelContainer.configuration
+        let prompt = try self.prompt.resolvePrompt(configuration: modelConfiguration)
 
         if !generate.quiet {
             print("Starting generation ...")
